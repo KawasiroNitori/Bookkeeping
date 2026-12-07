@@ -282,8 +282,9 @@ textarea {
 .notice-panel textarea {
   display: block;
   width: 100%;
-  min-height: 108px;
+  min-height: 240px;
   font: inherit;
+  font-size: 18px;
   line-height: 1.6;
   resize: vertical;
 }
