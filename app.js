@@ -6,6 +6,8 @@
   const BASELINE = 50000;
   const THRESHOLD = 20000;
   const CACHE_KEY = "lab-ledger-cache-v2";
+  const NOTICE_ID = "__lab_notice__";
+  const NOTICE_MEMO_PREFIX = "__lab_notice__:";
   const REVIEW_TXN_TYPE = "restaurantReview";
   const REVIEW_TXN_PREFIX = "__restaurant_review__:";
   const REVIEW_TXN_OFFSET_PREFIX = "__restaurant_review_offset__:";
@@ -28,6 +30,8 @@
     transactions: [],
     restaurants: [],
     reviews: [],
+    noticeTransaction: null,
+    noticeStatus: "",
     activeTab: "home",
     status: "loading",
     statusDetail: "구글 시트 확인 중",
@@ -51,6 +55,7 @@
   };
 
   const form = {
+    notice: { text: "", dirty: false },
     entry: { transactionDate: todayInputDate() },
     deposit: { memberId: "", amount: "", memo: "" },
     withdraw: { memberId: "", amount: "", memo: "" },
@@ -277,7 +282,20 @@
         return restaurant ? encodeRestaurantReviewTxn(restaurant, review) : null;
       })
       .filter(Boolean);
-    return [...encoded, ...transactions.filter((txn) => !isRestaurantReviewTxn(txn))];
+    return [
+      ...(state.noticeTransaction ? [state.noticeTransaction] : []),
+      ...encoded,
+      ...transactions.filter((txn) => txn.id !== NOTICE_ID && !isRestaurantReviewTxn(txn)),
+    ];
+  }
+
+  function noticeText(txn = state.noticeTransaction) {
+    if (!txn?.memo?.startsWith(NOTICE_MEMO_PREFIX)) return "";
+    try {
+      return String(JSON.parse(txn.memo.slice(NOTICE_MEMO_PREFIX.length)).text || "");
+    } catch {
+      return "";
+    }
   }
 
   function restaurantReviewSignature(restaurants = state.restaurants, reviews = state.reviews) {
@@ -375,7 +393,8 @@
       (data.reviews || []).map(normalizeReview)
     );
 
-    const ledgerTransactions = transactions.filter((txn) => !isRestaurantReviewTxn(txn));
+    const contentTransactions = transactions.filter((txn) => txn.id !== NOTICE_ID);
+    const ledgerTransactions = contentTransactions.filter((txn) => !isRestaurantReviewTxn(txn));
     const reviewTransactions = transactions.filter(isRestaurantReviewTxn);
 
     return {
@@ -383,7 +402,8 @@
       transactions: ledgerTransactions,
       restaurants,
       reviews,
-      sourceTransactionCount: transactions.length,
+      noticeTransaction: transactions.find((txn) => txn.id === NOTICE_ID) || null,
+      sourceTransactionCount: contentTransactions.length,
       sourceReviewTransactionCount: reviewTransactions.length,
       capabilities: Array.isArray(data.capabilities) ? data.capabilities.map(String) : [],
       backendVersion: String(data.backendVersion || ""),
@@ -393,7 +413,7 @@
 
   function saveCache(data) {
     try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ ...data, savedAt: new Date().toISOString() }));
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ noticeTransaction: state.noticeTransaction, ...data, savedAt: new Date().toISOString() }));
     } catch {
       // Cache failure should never block the ledger itself.
     }
@@ -524,9 +544,11 @@
     const cached = readCache();
     if (cached?.members && cached?.transactions) {
       state.members = cached.members;
-      state.transactions = cached.transactions;
+      state.transactions = cached.transactions.filter((txn) => txn.id !== NOTICE_ID);
       state.restaurants = cached.restaurants || [];
       state.reviews = cached.reviews || [];
+      state.noticeTransaction = cached.noticeTransaction || cached.transactions.find((txn) => txn.id === NOTICE_ID) || null;
+      if (!form.notice.dirty) form.notice.text = noticeText();
       state.reviewsNeedSync = false;
       state.status = "cached";
       state.statusDetail = "캐시 표시 중";
@@ -545,11 +567,13 @@
       const remoteReviews = result.data.reviews;
       const cachedRestaurants = cached?.restaurants || [];
       const cachedReviews = cached?.reviews || [];
-      const cachedTransactions = cached?.transactions || [];
+      const cachedTransactions = (cached?.transactions || []).filter((txn) => txn.id !== NOTICE_ID);
       const remoteHasOnlyReviewRows = result.data.sourceTransactionCount > 0
         && result.data.sourceTransactionCount === result.data.sourceReviewTransactionCount
         && remoteReviews.length > 0;
       state.members = result.data.members;
+      state.noticeTransaction = result.data.noticeTransaction;
+      if (!form.notice.dirty) form.notice.text = noticeText();
       state.transactions = remoteHasOnlyReviewRows && cachedTransactions.length
         ? cachedTransactions
         : result.data.transactions;
@@ -605,6 +629,47 @@
       state.status = "error";
       state.statusDetail = "저장 실패";
       state.error = error.message || "저장하지 못했습니다.";
+    } finally {
+      state.saving = false;
+      render();
+    }
+  }
+
+  async function saveNotice() {
+    if (state.saving) return;
+    syncInputs();
+    const text = form.notice.text.trim();
+    if (text.length > 2000) return setStatusError("공지는 2,000자 이내로 입력해 주세요.");
+    const now = new Date().toISOString();
+    const transaction = transactionPayload({
+      id: NOTICE_ID,
+      type: "notice",
+      amount: 0,
+      memo: NOTICE_MEMO_PREFIX + JSON.stringify({ text }),
+      transactionDate: todayInputDate(),
+      createdAt: now,
+    });
+    state.saving = true;
+    state.error = "";
+    state.noticeStatus = "저장 중...";
+    render();
+    try {
+      await postLedgerMutation({ action: "updateTransaction", transaction, memberDeltas: [] });
+      const result = await fetchLedger();
+      if (!result.data.noticeTransaction || noticeText(result.data.noticeTransaction) !== text) {
+        throw new Error("공지 저장 여부를 확인하지 못했습니다. 새로고침 후 확인해 주세요.");
+      }
+      state.noticeTransaction = result.data.noticeTransaction;
+      form.notice.text = text;
+      form.notice.dirty = false;
+      saveCache({ members: state.members, transactions: state.transactions, restaurants: state.restaurants, reviews: state.reviews });
+      state.noticeStatus = "공지 저장됨";
+      state.status = "ok";
+      state.statusDetail = "구글 시트에 저장됨";
+      state.lastSynced = new Date();
+    } catch (error) {
+      state.noticeStatus = "공지 저장 확인 실패";
+      state.error = error.message || "공지를 저장하지 못했습니다.";
     } finally {
       state.saving = false;
       render();
@@ -847,6 +912,15 @@
           <div class="metric-label">계좌번호</div>
           <div class="account-number">7942-07-74160</div>
         </div>
+
+        <form class="notice-panel" data-form-root="notice">
+          <label class="section-title" for="notice-text">Notice</label>
+          <textarea id="notice-text" rows="3" maxlength="2000" data-form="notice" data-field="text" ${state.saving ? "disabled" : ""}>${escapeHtml(form.notice.text)}</textarea>
+          <div class="row notice-actions">
+            <span class="note" id="notice-status" role="status">${escapeHtml(state.noticeStatus)}</span>
+            <button class="btn primary" type="submit" data-action="save-notice" ${state.saving || !form.notice.dirty || !state.backendSupportsMutations ? "disabled" : ""}>공지 저장</button>
+          </div>
+        </form>
 
         <div>
           <div class="section-title">개인별 잔액</div>
@@ -1915,6 +1989,14 @@
       form.editBalance = input.value;
     } else if (form[formName]) {
       form[formName][field] = input.value;
+      if (formName === "notice") {
+        form.notice.dirty = input.value !== noticeText();
+        state.noticeStatus = "";
+        const button = app.querySelector('[data-action="save-notice"]');
+        if (button) button.disabled = state.saving || !form.notice.dirty || !state.backendSupportsMutations;
+        const status = document.getElementById("notice-status");
+        if (status) status.textContent = "";
+      }
       if (formName === "shared" || formName === "transfer" || formName === "delivery") {
         updateDeliveryPreviewOnly();
         updateSharedHintOnly();
@@ -1927,6 +2009,7 @@
     const formRoot = event.target.closest("[data-form-root]");
     if (!formRoot || !app.contains(formRoot)) return;
     event.preventDefault();
+    if (formRoot.dataset.formRoot === "notice") return saveNotice();
     if (formRoot.dataset.formRoot === "restaurant") return searchRestaurants();
     if (formRoot.dataset.formRoot === "edit-txn") return saveTransactionEdit();
   }
@@ -2300,6 +2383,7 @@
     event.preventDefault();
 
     if (action === "refresh") return loadLedger();
+    if (action === "save-notice") return saveNotice();
     if (action === "download-cache") return downloadCacheBackup();
     if (action === "restore-cache") return restoreCachedTransactions();
     if (action === "tab") {

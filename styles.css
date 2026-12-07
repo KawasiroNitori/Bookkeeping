@@ -266,6 +266,32 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.notice-panel {
+  display: grid;
+  gap: 10px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.notice-panel .section-title {
+  margin: 0;
+}
+
+.notice-panel textarea {
+  display: block;
+  width: 100%;
+  min-height: 108px;
+  font: inherit;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.notice-actions {
+  flex-wrap: wrap;
+}
+
 .metric-value {
   margin-top: 7px;
   font-size: clamp(24px, 4vw, 38px);
