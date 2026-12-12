@@ -827,12 +827,17 @@ textarea {
   }
 
   .history-head {
-    grid-template-columns: 38px minmax(0, 1fr) auto;
+    grid-template-columns: 40px minmax(0, 1fr) auto;
   }
 
-  .history-head .btn.danger {
-    grid-column: 2 / 4;
+  .history-head > .row {
+    grid-column: 1 / -1;
     justify-self: end;
+    flex-wrap: wrap;
+  }
+
+  .history-head .btn {
+    white-space: nowrap;
   }
 
   .member-input-row {
