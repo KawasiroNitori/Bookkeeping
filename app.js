@@ -53,6 +53,7 @@
     remoteLedgerMissing: false,
     canRestoreFromCache: false,
     backendSupportsMutations: false,
+    mail: { available: false, configuredMemberIds: [], deliveries: [] },
     modal: null,
     saving: false,
   };
@@ -433,6 +434,7 @@
     const current = initializeSettlement(name);
     return `<form class="form-panel" data-form-root="${name}">${renderTransactionDateField()}${settlementFields(current, name)}
       <div class="field"><label for="${name}-memo">메모</label><input id="${name}-memo" data-form="${name}" data-field="memo" value="${escapeHtml(current.memo || "")}"></div>
+      ${name === "transfer" ? `<div class="field"><label class="mail-option"><input type="checkbox" data-form="transfer" data-field="notifyParticipants" ${current.notifyParticipants ? "checked" : ""} ${state.mail.available ? "" : "disabled"}> 참여자에게 메일 알림</label>${state.mail.available ? "" : `<div class="note">메일 알림 설정 대기 중</div>`}</div>` : ""}
       ${renderSaveButton()}</form>`;
   }
 
@@ -454,12 +456,13 @@
   async function submitNewSettlement() {
     const name = state.txType;
     const current = initializeSettlement(name);
+    if (current.notifyParticipants && !state.mail.available) return setStatusError("메일 알림 설정을 먼저 완료해 주세요.");
     try {
       const now = new Date().toISOString();
       const txn = { ...settlementFromFields(current), id: uid(), createdAt: now, date: now, transactionDate: form.entry.transactionDate || todayInputDate(), memo: current.memo || "" };
       const changes = computeChanges(txn);
       const members = state.members.map((member) => ({ ...member, balance: member.balance + (changes.find((change) => change.memberId === member.id)?.delta || 0) }));
-      await applyTargetedUpdate({ members, transactions: [txn, ...state.transactions], payload: { action: "appendTransaction", transaction: transactionPayload(txn), memberDeltas: changes }, afterSuccess: () => { form[name] = { memo: "" }; } });
+      await applyTargetedUpdate({ members, transactions: [txn, ...state.transactions], payload: { action: "appendTransaction", transaction: transactionPayload(txn), memberDeltas: changes, notifyParticipants: name === "transfer" && current.notifyParticipants === true }, afterSuccess: () => { form[name] = { memo: "" }; } });
     } catch (error) { setStatusError(error.message); }
   }
 
@@ -524,6 +527,7 @@
       capabilities: Array.isArray(data.capabilities) ? data.capabilities.map(String) : [],
       backendVersion: String(data.backendVersion || ""),
       schemaVersion: String(data.schemaVersion || ""),
+      mail: data.mail && typeof data.mail === "object" ? data.mail : { available: false, configuredMemberIds: [], deliveries: [] },
     };
   }
 
@@ -702,6 +706,7 @@
       state.canRestoreFromCache = remoteHasOnlyReviewRows && cachedTransactions.length > 0;
       state.backendSupportsMutations = result.data.schemaVersion === REQUIRED_SCHEMA_VERSION
         && result.data.capabilities.includes("appendTransaction");
+      state.mail = result.data.mail;
       state.status = "ok";
       state.statusDetail = result.source === "/api/ledger" ? "로컬 프록시로 연결됨" : "구글 시트 연결됨";
       state.lastSynced = new Date();
@@ -809,6 +814,23 @@
       afterSuccess?.();
       state.status = result.verified ? "ok" : "sent";
       state.statusDetail = result.verified ? "구글 시트에 저장됨" : "저장 요청 전송됨";
+      if (payload.notifyParticipants === true) {
+        try {
+          const remote = await fetchLedger();
+          const saved = remote.data.transactions.some((txn) => txn.id === payload.transaction.id);
+          if (!saved) throw new Error("Not confirmed");
+          state.mail = remote.data.mail;
+          const deliveries = (state.mail.deliveries || []).filter((item) => item.transactionId === payload.transaction.id);
+          const sent = deliveries.filter((item) => item.status === "sent").length;
+          const missing = deliveries.filter((item) => item.status === "unregistered").length;
+          const failed = deliveries.filter((item) => !["sent", "unregistered"].includes(item.status)).length;
+          state.status = "ok";
+          state.statusDetail = `거래 저장됨 · 메일 발송 ${sent}명${missing ? ` · 이메일 미등록 ${missing}명` : ""}${failed ? ` · 발송 미완료 ${failed}명` : ""}${!deliveries.length ? " · 메일 상태 미확인" : ""}`;
+        } catch {
+          state.status = "sent";
+          state.statusDetail = "저장 요청 전송됨 · 메일 상태 미확인";
+        }
+      }
       state.lastSynced = new Date();
       state.remoteLedgerMissing = false;
       state.canRestoreFromCache = false;

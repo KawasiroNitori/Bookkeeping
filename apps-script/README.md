@@ -3,6 +3,24 @@
 This folder contains the web-app script that must be deployed with the
 Bookkeeping frontend.
 
+Optional email notifications require deploying the complete `Code.gs` as
+`ho1124@g.postech.edu` (execute as the deploying account). Set the private script
+property `LEDGER_TEST_RECIPIENT_EMAIL` to the intended test recipient, run
+`setupLedgerMail` once to authorize/register the recipient, then optionally run
+`sendLedgerMailTest` once to send a real test message. These functions do not
+create a financial transaction. The test function refuses repeat attempts.
+
+The setup creates `notification_recipients` (memberId, email, enabled) and
+`notification_log`. Email addresses are never returned by the public web API.
+Register other members in the recipient sheet to include them in notifications.
+Only checked, newly appended personal settlements send notifications; edits,
+deletions and duplicate appends do not. Delivery attempts are logged before
+sending and never automatically retried after an uncertain outcome. Mail errors
+do not undo financial saves. The sender must match the required account, script
+mail settings must be enabled, and daily recipient limits must allow sending.
+The existing website continues to work before this backend is deployed; the
+notification checkbox remains disabled until the backend reports readiness.
+
 Settlement UI v3 uses the existing mutation API; no new Apps Script deployment
 is required. Stored transaction types are `labSettlement`, `personalSettlement`,
 and `groupSettlement`. Their memo starts with `__ledger_settlement_v3__:` followed
