@@ -3,6 +3,18 @@
 This folder contains the web-app script that must be deployed with the
 Bookkeeping frontend.
 
+Settlement UI v3 uses the existing mutation API; no new Apps Script deployment
+is required. Stored transaction types are `labSettlement`, `personalSettlement`,
+and `groupSettlement`. Their memo starts with `__ledger_settlement_v3__:` followed
+by JSON containing `model` (the original calculation type), `text` (the displayed
+memo), and `tags`. This envelope is decoded by the frontend and preserved by
+full-snapshot saves. It also prevents user-entered tags from becoming formulas.
+
+Member-column deltas remain authoritative. Historical delivery amounts include
+the payer's own share: do not convert them to a transfer of the gross total.
+Classification migrations must change only type, typeLabel and the memo
+envelope, preserving every amount, participant, date and member delta.
+
 Setup:
 
 1. Open the v2 ledger Google Sheet:

@@ -6,6 +6,8 @@
   const BASELINE = 50000;
   const THRESHOLD = 20000;
   const CACHE_KEY = "lab-ledger-cache-v2";
+  const SETTLEMENT_PREFIX = "__ledger_settlement_v3__:";
+  const settlementLabels = { labSettlement: "랩비 카드 정산", personalSettlement: "개인 간 정산", groupSettlement: "전체 공동 지출" };
   const NOTICE_ID = "__lab_notice__";
   const NOTICE_MEMO_PREFIX = "__lab_notice__:";
   const REVIEW_TXN_TYPE = "restaurantReview";
@@ -40,6 +42,7 @@
     txType: "delivery",
     historyFilter: "all",
     historySort: "desc",
+    historySearch: "",
     expandedTxnId: "",
     expandedMemberId: "",
     selectedRestaurantId: "",
@@ -86,9 +89,9 @@
   const txLabels = {
     deposit: "입금",
     withdraw: "출금",
-    shared: "공동지출",
-    transfer: "송금",
-    delivery: "배달정산",
+    shared: "전체 공동 지출",
+    transfer: "개인 간 정산",
+    delivery: "랩비 카드 정산",
   };
 
   const avatarPalette = [
@@ -351,6 +354,119 @@
     return location.protocol.startsWith("http") && ["127.0.0.1", "localhost", "::1"].includes(location.hostname);
   }
 
+  function settlementKind(txn) {
+    if (txn.settlementKind) return txn.settlementKind;
+    if (settlementLabels[txn.type]) return txn.type;
+    if (txn.type === "delivery") return txn.payerId && txn.payerId !== "lab" ? "personalSettlement" : "labSettlement";
+    if (["transfer", "multiTransfer"].includes(txn.type)) return "personalSettlement";
+    return txn.type === "shared" ? "groupSettlement" : "";
+  }
+
+  function decodeSettlement(txn) {
+    if (!txn.memo?.startsWith(SETTLEMENT_PREFIX)) return txn;
+    try {
+      const meta = JSON.parse(txn.memo.slice(SETTLEMENT_PREFIX.length));
+      if (!["delivery", "shared", "transfer", "multiTransfer"].includes(meta.model)) return txn;
+      return { ...txn, type: meta.model, settlementKind: settlementKind(txn), memo: String(meta.text || ""), tags: Array.isArray(meta.tags) ? meta.tags.map(String) : [] };
+    } catch { return txn; }
+  }
+
+  function tagFields(current, name) {
+    return `<fieldset class="field tag-fields"><legend>태그</legend>
+      <div class="row" style="justify-content:flex-start">
+        <label><input type="checkbox" data-form="${name}" data-field="tagMeal" ${current.tagMeal ? "checked" : ""}> 식사</label>
+        <label><input type="checkbox" data-form="${name}" data-field="tagTaxi" ${current.tagTaxi ? "checked" : ""}> 택시</label>
+      </div>
+      <label for="${name}-tags">기타 태그</label>
+      <input id="${name}-tags" type="text" maxlength="120" data-form="${name}" data-field="customTags" value="${escapeHtml(current.customTags || "")}" placeholder="직접 입력, 쉼표로 구분">
+    </fieldset>`;
+  }
+
+  function tagsFromFields(current) {
+    return [...new Set([current.tagMeal ? "식사" : "", current.tagTaxi ? "택시" : "", ...(current.customTags || "").split(",")].map((tag) => tag.trim()).filter(Boolean))];
+  }
+
+  function initializeSettlement(name) {
+    const current = form[name];
+    if (!current.settlementReady) {
+      Object.assign(current, { settlementReady: true, memberIds: name === "shared" ? state.members.map((member) => member.id) : [], amounts: {}, sharedAmount: "", payerId: "lab", toMemberId: "", mode: name === "transfer" ? "personal" : "allocation", settlementKind: { delivery: "labSettlement", transfer: "personalSettlement", shared: "groupSettlement" }[name] });
+    }
+    return current;
+  }
+
+  function settlementFields(current, name) {
+    const personal = current.mode === "personal";
+    const kind = current.settlementKind;
+    const members = state.members.filter((member) => !personal || member.id !== current.toMemberId);
+    const ids = current.memberIds || [];
+    const chips = members.map((member) => `<button type="button" class="chip ${ids.includes(member.id) ? "active" : ""}" data-action="settlement-member" data-form="${name}" data-id="${member.id}">${escapeHtml(member.name)}</button>`).join("");
+    const payer = personal ? current.toMemberId : current.payerId;
+    const payers = state.members.map((member) => `<button type="button" class="chip ${payer === member.id ? "active" : ""}" data-action="settlement-payer" data-form="${name}" data-id="${member.id}">${escapeHtml(member.name)}</button>`).join("");
+    return `
+      ${personal ? `<div class="field"><div class="field-label">받는 사람</div><div class="chips">${payers}</div></div>` : ""}
+      <div class="field"><div class="field-label">${personal ? "보내는 사람" : "참여 멤버"}</div><div class="chips">${chips}</div></div>
+      <div class="field"><div class="field-label">${personal ? "정산 금액" : "개인별 부담액"}</div><div class="mini-grid">
+        ${ids.map((id) => {
+          const member = state.members.find((item) => item.id === id);
+          return `<div class="member-input-row">${avatar(member?.name || "?", 30)}<strong>${escapeHtml(member?.name || "?")}</strong><div class="input-money"><input type="number" min="0" step="any" inputmode="decimal" data-form="${name}" data-field="amounts" data-id="${id}" value="${escapeHtml(current.amounts[id] || "")}" aria-label="${escapeHtml(member?.name || "?")} 금액" placeholder="0"><span>원</span></div></div>`;
+        }).join("")}
+      </div></div>
+      ${personal ? "" : `<div class="field"><label for="${name}-shared">공동 금액</label><input id="${name}-shared" type="number" min="0" step="any" data-form="${name}" data-field="sharedAmount" value="${escapeHtml(current.sharedAmount || "")}"></div>
+      <div class="field"><div class="field-label">결제자</div>${kind === "labSettlement" ? `<strong>랩비 카드</strong>` : `<div class="chips">${kind === "groupSettlement" ? `<button type="button" class="chip ${payer === "lab" ? "active" : ""}" data-action="settlement-payer" data-form="${name}" data-id="lab">랩비 카드</button>` : ""}${payers}</div>`}</div>`}
+      ${tagFields(current, name)}<div data-settlement-preview="${name}">${settlementPreview(current)}</div>`;
+  }
+
+  function settlementPreview(current) {
+    try {
+      const txn = settlementFromFields(current);
+      return `<div class="preview"><div class="section-title">정산 미리보기</div>${computeChanges(txn).map((change) => `<div class="row"><strong>${escapeHtml(memberById()[change.memberId]?.name || "?")}</strong><span class="amount ${change.delta >= 0 ? "pos" : "neg"}">${change.delta >= 0 ? "+" : ""}${fmt(change.delta)}원</span></div>`).join("")}<div class="row"><span>합계</span><strong>${fmt(txn.amount)}원</strong></div></div>`;
+    } catch { return ""; }
+  }
+
+  function updateSettlementPreview() {
+    const target = app.querySelector("[data-settlement-preview]");
+    if (target) target.innerHTML = settlementPreview(form[target.dataset.settlementPreview]);
+  }
+
+  function renderNewSettlementForm() {
+    const name = state.txType;
+    const current = initializeSettlement(name);
+    return `<form class="form-panel" data-form-root="${name}">${renderTransactionDateField()}${settlementFields(current, name)}
+      <div class="field"><label for="${name}-memo">메모</label><input id="${name}-memo" data-form="${name}" data-field="memo" value="${escapeHtml(current.memo || "")}"></div>
+      ${renderSaveButton()}</form>`;
+  }
+
+  function settlementFromFields(current) {
+    const ids = current.memberIds || [];
+    const personal = current.mode === "personal";
+    const amounts = ids.map((id) => ({ id, amount: parseMoney(current.amounts[id]) }));
+    const sharedAmount = personal ? 0 : parseMoney(current.sharedAmount);
+    const amount = amounts.reduce((sum, item) => sum + item.amount, 0) + sharedAmount;
+    if (!ids.length || amount <= 0 || sharedAmount < 0 || amounts.some((item) => item.amount < 0)) throw new Error("참여 멤버와 금액을 확인해 주세요.");
+    const recipient = current.toMemberId;
+    if (personal && (!recipient || ids.includes(recipient))) throw new Error("받는 사람과 보내는 사람을 확인해 주세요.");
+    const payerId = current.settlementKind === "labSettlement" ? "lab" : current.payerId;
+    if (!personal && payerId !== "lab" && !state.members.some((member) => member.id === payerId)) throw new Error("결제자를 선택해 주세요.");
+    if (!personal && current.settlementKind === "personalSettlement" && payerId === "lab") throw new Error("개인 결제자를 선택해 주세요.");
+    return { type: personal ? "multiTransfer" : "delivery", settlementKind: current.settlementKind, amount, participants: amounts, sharedAmount, payerId: personal ? "" : payerId, toMemberId: personal ? recipient : "", fromMemberId: "", memberId: "", memberIds: [], amountPerPerson: 0, tags: tagsFromFields(current) };
+  }
+
+  async function submitNewSettlement() {
+    const name = state.txType;
+    const current = initializeSettlement(name);
+    try {
+      const now = new Date().toISOString();
+      const txn = { ...settlementFromFields(current), id: uid(), createdAt: now, date: now, transactionDate: form.entry.transactionDate || todayInputDate(), memo: current.memo || "" };
+      const changes = computeChanges(txn);
+      const members = state.members.map((member) => ({ ...member, balance: member.balance + (changes.find((change) => change.memberId === member.id)?.delta || 0) }));
+      await applyTargetedUpdate({ members, transactions: [txn, ...state.transactions], payload: { action: "appendTransaction", transaction: transactionPayload(txn), memberDeltas: changes }, afterSuccess: () => { form[name] = { memo: "" }; } });
+    } catch (error) { setStatusError(error.message); }
+  }
+
+  function financialFingerprint(current) {
+    return JSON.stringify([current.memberId, current.amount, current.fromMemberId, current.toMemberId, current.memberIds, current.amounts, current.sharedAmount, current.payerId]);
+  }
+
   function parseSheet(data) {
     const members = (data.members || []).map((member) => ({
       ...member,
@@ -359,7 +475,7 @@
       balance: Number(member.balance) || 0,
     }));
 
-    const transactions = (data.transactions || []).map((txn) => ({
+    const transactions = (data.transactions || []).map(decodeSettlement).map((txn) => ({
       ...txn,
       id: String(txn.id || uid()),
       transactionDate: dateOnly(txn.transactionDate || txn.date || txn.createdAt),
@@ -501,7 +617,7 @@
   }
 
   async function saveLedgerSnapshot(members, transactions, restaurants = state.restaurants, reviews = state.reviews) {
-    const storedTransactions = withRestaurantReviewTransactions(transactions, restaurants, reviews);
+    const storedTransactions = withRestaurantReviewTransactions(transactions, restaurants, reviews).map(transactionPayload);
     saveCache({ members, transactions, restaurants, reviews });
     return postLedgerMutation({ action: "saveAll", members, transactions: storedTransactions, restaurants, reviews });
   }
@@ -509,6 +625,8 @@
   function transactionPayload(txn) {
     return {
       ...txn,
+      type: settlementKind(txn) || txn.type,
+      memo: settlementKind(txn) ? SETTLEMENT_PREFIX + JSON.stringify({ model: txn.type, text: txn.memo || "", tags: txn.tags || [] }) : txn.memo,
       transactionDate: dateOnly(txn.transactionDate || txn.date || txn.createdAt),
       createdAt: txn.createdAt || txn.date || new Date().toISOString(),
       memberIds: Array.isArray(txn.memberIds) ? txn.memberIds : String(txn.memberIds || "").split(",").filter(Boolean),
@@ -544,7 +662,7 @@
     const cached = readCache();
     if (cached?.members && cached?.transactions) {
       state.members = cached.members;
-      state.transactions = cached.transactions.filter((txn) => txn.id !== NOTICE_ID);
+      state.transactions = cached.transactions.filter((txn) => txn.id !== NOTICE_ID).map(decodeSettlement);
       state.restaurants = cached.restaurants || [];
       state.reviews = cached.reviews || [];
       state.noticeTransaction = cached.noticeTransaction || cached.transactions.find((txn) => txn.id === NOTICE_ID) || null;
@@ -567,7 +685,7 @@
       const remoteReviews = result.data.reviews;
       const cachedRestaurants = cached?.restaurants || [];
       const cachedReviews = cached?.reviews || [];
-      const cachedTransactions = (cached?.transactions || []).filter((txn) => txn.id !== NOTICE_ID);
+      const cachedTransactions = (cached?.transactions || []).filter((txn) => txn.id !== NOTICE_ID).map(decodeSettlement);
       const remoteHasOnlyReviewRows = result.data.sourceTransactionCount > 0
         && result.data.sourceTransactionCount === result.data.sourceReviewTransactionCount
         && remoteReviews.length > 0;
@@ -748,6 +866,11 @@
       return memberDeltasFromChanges(txn.memberDeltas);
     }
     switch (txn.type) {
+      case "multiTransfer": {
+        const changes = (txn.participants || []).map((part) => ({ memberId: part.id, delta: -Number(part.amount || 0) }));
+        changes.push({ memberId: txn.toMemberId, delta: changes.reduce((sum, change) => sum - change.delta, 0) });
+        return memberDeltasFromChanges(changes);
+      }
       case "deposit":
         return [{ memberId: txn.memberId, delta: Number(txn.amount) || 0 }];
       case "withdraw":
@@ -988,9 +1111,7 @@
   }
 
   function renderCurrentTransactionForm() {
-    if (state.txType === "shared") return renderSharedForm();
-    if (state.txType === "transfer") return renderTransferForm();
-    if (state.txType === "delivery") return renderDeliveryForm();
+    if (["shared", "transfer", "delivery"].includes(state.txType)) return renderNewSettlementForm();
     return renderDepositWithdrawForm(state.txType);
   }
 
@@ -1580,14 +1701,15 @@
       ["all", "전체"],
       ["deposit", "입금"],
       ["withdraw", "출금"],
-      ["transfer", "송금"],
-      ["shared", "공동"],
-      ["delivery", "배달"],
+      ["personalSettlement", "개인 간 정산"],
+      ["groupSettlement", "전체 공동 지출"],
+      ["labSettlement", "랩비 카드 정산"],
     ];
-    const filtered = state.historyFilter === "all"
-      ? state.transactions
-      : state.transactions.filter((txn) => txn.type === state.historyFilter);
+    const query = state.historySearch.trim().toLocaleLowerCase();
+    const filtered = state.transactions.filter((txn) => (state.historyFilter === "all" || (settlementKind(txn) || txn.type) === state.historyFilter)
+      && (!query || [txn.memo, txn.transactionDate, settlementLabels[settlementKind(txn)], ...(txn.tags?.length ? txn.tags : ["미지정"]), ...computeChanges(txn).map((change) => memberById()[change.memberId]?.name || "")].join(" ").toLocaleLowerCase().includes(query)));
     const transactions = sortedTransactions(filtered);
+    const search = `<div class="field"><label for="history-search">거래 검색</label><input id="history-search" type="search" value="${escapeHtml(state.historySearch)}" placeholder="태그, 메모, 이름, 날짜"></div>`;
 
     return `
       <section class="grid">
@@ -1597,6 +1719,7 @@
           <button class="chip ${state.historySort === "asc" ? "active" : ""}" data-action="history-sort" data-sort="asc">오래된순</button>
         </div>
         <div class="stack">
+          ${search}
           ${transactions.length ? transactions.map(renderHistoryItem).join("") : `<div class="empty">거래 내역이 없습니다</div>`}
         </div>
       </section>
@@ -1605,6 +1728,10 @@
 
   function txnInfo(txn) {
     const byId = memberById();
+    if (settlementKind(txn)) {
+      const names = computeChanges(txn).map((change) => byId[change.memberId]?.name).filter(Boolean).join(", ");
+      return { label: `${settlementLabels[settlementKind(txn)]} · ${names}`, glyph: "정산", bg: "var(--good-soft)", color: "var(--muted)", amount: `${fmt(txn.amount)}원` };
+    }
     if (txn.type === "deposit") {
       return { label: `${byId[txn.memberId]?.name || "?"} 입금`, glyph: "+", bg: "var(--good-soft)", color: "var(--good)", amount: `+${fmt(txn.amount)}원` };
     }
@@ -1636,10 +1763,11 @@
           <div>
             <div class="history-title">${escapeHtml(txn.memo || info.label)}</div>
             <div class="history-meta">${escapeHtml(txn.memo ? `${info.label} · ${date}` : date)}</div>
+            ${settlementKind(txn) ? `<div class="transaction-tags">${(txn.tags?.length ? txn.tags : ["미지정"]).map((tag) => `<span>#${escapeHtml(tag)}</span>`).join(" ")}</div>` : ""}
           </div>
           <div class="amount" style="color:${info.color}">${escapeHtml(info.amount)}</div>
           <div class="row" style="justify-content:flex-end">
-            ${txn.type === "delivery" ? `<button class="btn" data-action="expand-txn" data-id="${txn.id}">${expanded ? "접기" : "자세히"}</button>` : ""}
+            ${["delivery", "multiTransfer"].includes(txn.type) ? `<button class="btn" data-action="expand-txn" data-id="${txn.id}">${expanded ? "접기" : "자세히"}</button>` : ""}
             <button class="btn" data-action="edit-txn" data-id="${txn.id}" ${state.saving ? "disabled" : ""}>수정</button>
             <button class="btn danger" data-action="delete-txn" data-id="${txn.id}" ${state.saving ? "disabled" : ""}>삭제</button>
           </div>
@@ -1651,6 +1779,9 @@
 
   function renderDeliveryDetail(txn) {
     const byId = memberById();
+    if (txn.type === "multiTransfer") {
+      return `<div class="detail">${(txn.participants || []).map((part) => `<div class="detail-row">${avatar(byId[part.id]?.name || "?", 28)}<strong>${escapeHtml(byId[part.id]?.name || "?")} → ${escapeHtml(byId[txn.toMemberId]?.name || "?")}</strong><span class="amount">${fmt(part.amount)}원</span></div>`).join("")}</div>`;
+    }
     const participants = txn.participants || [];
     const sharedPer = participants.length ? (Number(txn.sharedAmount) || 0) / participants.length : 0;
     const payerName = txn.payerId && txn.payerId !== "lab" ? byId[txn.payerId]?.name || "?" : "랩비카드";
@@ -1775,23 +1906,24 @@
   }
 
   function setEditTxnForm(txn) {
+    const personal = ["transfer", "multiTransfer"].includes(txn.type);
+    const participants = txn.type === "shared"
+      ? (txn.memberIds || []).map((id) => ({ id, amount: Number(txn.amount) / txn.memberIds.length }))
+      : txn.type === "transfer" ? [{ id: txn.fromMemberId, amount: txn.amount }] : txn.participants || [];
     form.editTxn = {
-      id: txn.id,
-      type: txn.type,
-      date: txn.date,
+      id: txn.id, type: txn.type, date: txn.date,
       transactionDate: txn.transactionDate || dateOnly(txn.date || txn.createdAt),
-      memberId: txn.memberId || "",
-      amount: String(Math.round(Number(txn.amount) || 0)),
-      memo: txn.memo || "",
-      fromMemberId: txn.fromMemberId || "",
-      toMemberId: txn.toMemberId || "",
-      memberIds: txn.type === "delivery"
-        ? (txn.participants || []).map((part) => part.id)
-        : [...(txn.memberIds || [])],
-      amounts: Object.fromEntries((txn.participants || []).map((part) => [part.id, String(Math.round(Number(part.amount) || 0))])),
-      sharedAmount: String(Math.round(Number(txn.sharedAmount) || 0)),
-      payerId: txn.payerId || "lab",
+      memberId: txn.memberId || "", amount: String(Number(txn.amount) || 0),
+      memo: txn.memo || "", fromMemberId: txn.fromMemberId || "", toMemberId: txn.toMemberId || "",
+      memberIds: participants.map((part) => part.id),
+      amounts: Object.fromEntries(participants.map((part) => [part.id, String(Number(part.amount) || 0)])),
+      sharedAmount: String(Number(txn.sharedAmount) || 0),
+      payerId: txn.payerId || "lab", mode: personal ? "personal" : "allocation",
+      settlementKind: settlementKind(txn),
+      tagMeal: (txn.tags || []).includes("식사"), tagTaxi: (txn.tags || []).includes("택시"),
+      customTags: (txn.tags || []).filter((tag) => !["식사", "택시"].includes(tag)).join(", "),
     };
+    form.editTxn.financialFingerprint = financialFingerprint(form.editTxn);
   }
 
   function editMemberChips({ selected = [], group, disabledId = "" }) {
@@ -1804,6 +1936,7 @@
 
   function renderEditTransactionFields() {
     const current = form.editTxn;
+    if (!["deposit", "withdraw"].includes(current.type)) return settlementFields(current, "editTxn");
     if (current.type === "deposit" || current.type === "withdraw") {
       return `
         <div class="field">
@@ -1906,7 +2039,7 @@
 
   function renderEditTransactionModal(txn) {
     if (!txn) return "";
-    const typeLabel = txLabels[form.editTxn.type] || "거래";
+    const typeLabel = settlementLabels[form.editTxn.settlementKind] || txLabels[form.editTxn.type] || "거래";
     return `
       <div class="modal-backdrop" role="presentation">
         <div class="modal edit-modal" role="dialog" aria-modal="true">
@@ -1963,32 +2096,43 @@
     app.querySelectorAll("[data-form][data-field]").forEach((input) => {
       const formName = input.dataset.form;
       const field = input.dataset.field;
-      if (formName === "delivery" && field === "amounts") {
-        form.delivery.amounts[input.dataset.id] = input.value;
+      if (field === "amounts" && form[formName]?.amounts) {
+        form[formName].amounts[input.dataset.id] = input.value;
       } else if (formName === "editTxn" && field === "amounts") {
         form.editTxn.amounts[input.dataset.id] = input.value;
       } else if (formName === "edit") {
         form.editBalance = input.value;
       } else if (form[formName]) {
-        form[formName][field] = input.value;
+        form[formName][field] = input.type === "checkbox" ? input.checked : input.value;
       }
     });
   }
 
   function handleInput(event) {
+    if (event.isComposing) return;
+    if (event.target.id === "history-search") {
+      state.historySearch = event.target.value;
+      const cursor = event.target.selectionStart;
+      render();
+      const input = document.getElementById("history-search");
+      input.focus();
+      input.setSelectionRange(cursor, cursor);
+      return;
+    }
     const input = event.target.closest("[data-form][data-field]");
     if (!input) return;
     const formName = input.dataset.form;
     const field = input.dataset.field;
-    if (formName === "delivery" && field === "amounts") {
-      form.delivery.amounts[input.dataset.id] = input.value;
+    if (field === "amounts" && form[formName]?.amounts) {
+      form[formName].amounts[input.dataset.id] = input.value;
       updateDeliveryPreviewOnly();
+      updateSettlementPreview();
     } else if (formName === "editTxn" && field === "amounts") {
       form.editTxn.amounts[input.dataset.id] = input.value;
     } else if (formName === "edit") {
       form.editBalance = input.value;
     } else if (form[formName]) {
-      form[formName][field] = input.value;
+      form[formName][field] = input.type === "checkbox" ? input.checked : input.value;
       if (formName === "notice") {
         form.notice.dirty = input.value !== noticeText();
         state.noticeStatus = "";
@@ -1999,6 +2143,7 @@
       }
       if (formName === "shared" || formName === "transfer" || formName === "delivery") {
         updateDeliveryPreviewOnly();
+        updateSettlementPreview();
         updateSharedHintOnly();
         updateTransferHintOnly();
       }
@@ -2051,6 +2196,7 @@
   async function submitTransaction() {
     syncInputs();
     const type = state.txType;
+    if (["shared", "transfer", "delivery"].includes(type)) return submitNewSettlement();
     const now = new Date().toISOString();
     const transactionDate = form.entry.transactionDate || todayInputDate();
 
@@ -2226,6 +2372,14 @@
 
   function buildEditedTransaction(original) {
     const current = form.editTxn;
+    if (current.financialFingerprint === financialFingerprint(current)) {
+      return { ...original, transactionDate: current.transactionDate, memo: current.memo, tags: tagsFromFields(current) };
+    }
+    if (!["deposit", "withdraw"].includes(original.type)) {
+      try {
+        return { ...original, ...settlementFromFields(current), transactionDate: current.transactionDate, memo: current.memo, memberDeltas: [] };
+      } catch (error) { setStatusError(error.message); return null; }
+    }
     const type = original.type;
     const base = {
       ...original,
@@ -2383,6 +2537,22 @@
     event.preventDefault();
 
     if (action === "refresh") return loadLedger();
+    if (action === "settlement-member") {
+      syncInputs();
+      const current = form[button.dataset.form];
+      const id = button.dataset.id;
+      current.memberIds = toggleArrayValue(current.memberIds || [], id);
+      if (!current.memberIds.includes(id)) delete current.amounts[id];
+      return render();
+    }
+    if (action === "settlement-payer") {
+      syncInputs();
+      const current = form[button.dataset.form];
+      current.payerId = button.dataset.id;
+      current.toMemberId = button.dataset.id;
+      if (current.mode === "personal") current.memberIds = current.memberIds.filter((id) => id !== current.toMemberId);
+      return render();
+    }
     if (action === "save-notice") return saveNotice();
     if (action === "download-cache") return downloadCacheBackup();
     if (action === "restore-cache") return restoreCachedTransactions();
