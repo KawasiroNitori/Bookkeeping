@@ -1730,7 +1730,11 @@
     const byId = memberById();
     if (settlementKind(txn)) {
       const names = computeChanges(txn).map((change) => byId[change.memberId]?.name).filter(Boolean).join(", ");
-      return { label: `${settlementLabels[settlementKind(txn)]} · ${names}`, glyph: "정산", bg: "var(--good-soft)", color: "var(--muted)", amount: `${fmt(txn.amount)}원` };
+      const badge = {
+        labSettlement: { glyph: "랩비", bg: "#dbeafe", badgeColor: "#1d4ed8" },
+        personalSettlement: { glyph: "개인", bg: "#fce7f3", badgeColor: "#be185d" },
+      }[settlementKind(txn)] || { glyph: "정산", bg: "var(--good-soft)", badgeColor: "var(--muted)" };
+      return { ...badge, label: `${settlementLabels[settlementKind(txn)]} · ${names}`, color: "var(--muted)", amount: `${fmt(txn.amount)}원` };
     }
     if (txn.type === "deposit") {
       return { label: `${byId[txn.memberId]?.name || "?"} 입금`, glyph: "+", bg: "var(--good-soft)", color: "var(--good)", amount: `+${fmt(txn.amount)}원` };
@@ -1759,7 +1763,7 @@
     return `
       <article class="card history-item">
         <div class="history-head">
-          <div class="type-badge" style="background:${info.bg};color:${info.color}">${escapeHtml(info.glyph)}</div>
+          <div class="type-badge" style="background:${info.bg};color:${info.badgeColor || info.color}">${escapeHtml(info.glyph)}</div>
           <div>
             <div class="history-title">${escapeHtml(txn.memo || info.label)}</div>
             <div class="history-meta">${escapeHtml(txn.memo ? `${info.label} · ${date}` : date)}</div>
