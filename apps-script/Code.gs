@@ -1,5 +1,5 @@
 const LEDGER_SPREADSHEET_ID = "1OIVAlCIiRUWUTLctATHCVEXXYcyMM7sHriQL8pCv3dg";
-const BACKEND_VERSION = "20261212-ledger-mail-v1";
+const BACKEND_VERSION = "20261212-ledger-mail-v2";
 const SCHEMA_VERSION = "flat-member-columns-v1";
 const REVIEW_TXN_PREFIX = "__restaurant_review__:";
 const MAIL_SENDER = "ho1124@g.postech.edu";
@@ -36,8 +36,13 @@ const TRANSACTIONS_SHEET = {
   ],
 };
 
-function doGet() {
+function doGet(e) {
   const ss = ledgerSpreadsheet_();
+  if (e && e.parameter && e.parameter.action === "notificationStatus") {
+    const transactionId = clean_(e.parameter.transactionId).slice(0, 200);
+    if (!transactionId) return json_({ ok: false, error: "Transaction id required." });
+    return json_({ ok: true, transactionId: transactionId, mail: publicMailStatus_(ss, transactionId) });
+  }
   ensureLedgerSheets_(ss);
 
   const members = readMembers_(ss);
@@ -182,14 +187,14 @@ function mailDirectory_(ss) {
   return directory;
 }
 
-function publicMailStatus_(ss) {
+function publicMailStatus_(ss, transactionId) {
   const available = mailAvailable_();
   return {
     supported: true,
     available: available,
     sender: MAIL_SENDER,
     configuredMemberIds: available ? Object.keys(mailDirectory_(ss)) : [],
-    deliveries: mailRows_(ss, MAIL_LOG_SHEET).map(function (row) {
+    deliveries: mailRows_(ss, MAIL_LOG_SHEET).filter(function (row) { return !transactionId || row.transactionId === transactionId; }).map(function (row) {
       return { transactionId: clean_(row.transactionId), memberId: clean_(row.memberId), status: clean_(row.status) };
     }),
   };
@@ -204,12 +209,48 @@ function mailEntry_(ss, transactionId, memberId, status, detail) {
   else appendObject_(target, MAIL_LOG_SHEET.headers, entry);
 }
 
+function mailLogWriter_(ss) {
+  const target = sheet_(ss, MAIL_LOG_SHEET);
+  const lastRow = target.getLastRow();
+  const entries = lastRow > 1 ? target.getRange(2, 1, lastRow - 1, 2).getValues() : [];
+  const positions = {};
+  entries.forEach(function (row, index) { positions[JSON.stringify([row[0], row[1]])] = index + 2; });
+  let nextRow = lastRow + 1;
+  return function (transactionId, memberId, status, detail) {
+    const key = JSON.stringify([transactionId, memberId]);
+    const entry = { transactionId: transactionId, memberId: memberId, status: status, updatedAt: new Date().toISOString(), detail: detail || "" };
+    if (positions[key]) writeObject_(target, MAIL_LOG_SHEET.headers, positions[key], entry);
+    else { appendObject_(target, MAIL_LOG_SHEET.headers, entry); positions[key] = nextRow++; }
+  };
+}
+
+function mailTemplates_() {
+  const props = PropertiesService.getScriptProperties();
+  return {
+    subject: props.getProperty("LEDGER_MAIL_SUBJECT") || "[연구실 장부] 개인 간 정산 알림",
+    body: props.getProperty("LEDGER_MAIL_BODY_TEMPLATE") || [
+      "{이름} 님, 개인 간 정산이 장부에 등록되었습니다.",
+      "거래 날짜: {거래날짜}", "내용: {내용}", "태그: {태그}",
+      "본인 장부 잔액 증감: {잔액증감}", "거래 ID: {거래ID}", "{장부주소}",
+      "이 알림은 장부 잔액 정산 안내이며, 별도 계좌이체 요청이 아닙니다.",
+    ].join("\n"),
+  };
+}
+
+function formatMailTemplate_(template, values) {
+  return String(template).replace(/\\n/g, "\n").replace(/\{(이름|거래날짜|내용|태그|잔액증감|거래ID|장부주소)\}/g, function (_, key) { return values[key]; });
+}
+
 function notifySavedTransaction_(ss, txn) {
   if (!txn || !(txn.type === "personalSettlement" || txn.type === "transfer" || (txn.type === "delivery" && txn.payerId && txn.payerId !== "lab"))) return { status: "not-applicable" };
   const changes = normalizeDeltas_(txn.memberDeltas || []);
   const directory = mailDirectory_(ss);
   const members = readMembers_(ss);
   const logs = mailRows_(ss, MAIL_LOG_SHEET);
+  const writeLog = mailLogWriter_(ss);
+  const available = mailAvailable_();
+  let remainingQuota = available ? MailApp.getRemainingDailyQuota() : 0;
+  const templates = mailTemplates_();
   let memo = txn.memo;
   let tags = [];
   if (memo.indexOf("__ledger_settlement_v3__:") === 0) {
@@ -224,27 +265,26 @@ function notifySavedTransaction_(ss, txn) {
     const member = members.filter(function (item) { return item.id === change.memberId && item.active; })[0];
     if (!member || !change.delta) return;
     if (logs.some(function (row) { return row.transactionId === txn.id && row.memberId === member.id; })) return;
-    if (!mailAvailable_()) { mailEntry_(ss, txn.id, member.id, "unavailable", "Sender setup required"); return; }
-    if (!directory[member.id]) { mailEntry_(ss, txn.id, member.id, "unregistered", "Recipient not registered"); return; }
-    if (used >= MAIL_DAILY_RECIPIENT_LIMIT || MailApp.getRemainingDailyQuota() < 1) { mailEntry_(ss, txn.id, member.id, "quota", "Daily limit"); return; }
+    if (!available) { writeLog(txn.id, member.id, "unavailable", "Sender setup required"); return; }
+    if (!directory[member.id]) { writeLog(txn.id, member.id, "unregistered", "Recipient not registered"); return; }
+    if (used >= MAIL_DAILY_RECIPIENT_LIMIT || remainingQuota < 1) { writeLog(txn.id, member.id, "quota", "Daily limit"); return; }
     // Record the attempt first: uncertain delivery is not automatically resent.
-    mailEntry_(ss, txn.id, member.id, "attempted", "Do not automatically retry");
+    writeLog(txn.id, member.id, "attempted", "Do not automatically retry");
     SpreadsheetApp.flush();
     used++;
-    const body = [
-      member.name + " 님, 개인 간 정산이 장부에 등록되었습니다.",
-      "거래 날짜: " + txn.transactionDate,
-      "내용: " + (memo || "개인 간 정산"),
-      "태그: " + (tags.length ? tags.join(", ") : "미지정"),
-      "본인 장부 잔액 증감: " + (change.delta >= 0 ? "+" : "") + change.delta.toLocaleString("ko-KR") + "원",
-      "거래 ID: " + txn.id,
-      "https://kawasironitori.github.io/Bookkeeping/",
-      "이 알림은 장부 잔액 정산 안내이며, 별도 계좌이체 요청이 아닙니다.",
-    ].join("\n");
+    remainingQuota--;
+    const values = {
+      "이름": member.name, "거래날짜": txn.transactionDate, "내용": memo || "개인 간 정산",
+      "태그": tags.length ? tags.join(", ") : "미지정",
+      "잔액증감": (change.delta >= 0 ? "+" : "") + change.delta.toLocaleString("ko-KR") + "원",
+      "거래ID": txn.id, "장부주소": "https://kawasironitori.github.io/Bookkeeping/",
+    };
+    const body = formatMailTemplate_(templates.body, values);
+    const subject = formatMailTemplate_(templates.subject, values).replace(/[\r\n]/g, " ");
     try {
-      MailApp.sendEmail({ to: directory[member.id], subject: "[연구실 장부] 개인 간 정산 알림", body: body, name: "연구실 장부", replyTo: MAIL_SENDER });
-    } catch (error) { mailEntry_(ss, txn.id, member.id, "failed", "Mail send failed; inspect Apps Script executions"); return; }
-    mailEntry_(ss, txn.id, member.id, "sent", "");
+      MailApp.sendEmail({ to: directory[member.id], subject: subject, body: body, name: "연구실 장부", replyTo: MAIL_SENDER });
+    } catch (error) { writeLog(txn.id, member.id, "failed", "Mail send failed; inspect Apps Script executions"); return; }
+    writeLog(txn.id, member.id, "sent", "");
   });
   return { status: "processed" };
 }
@@ -327,7 +367,7 @@ function ensureHeaders_(target, requiredHeaders) {
   if (target.getLastRow() === 0 || target.getLastColumn() === 0) {
     ensureColumnCapacity_(target, requiredHeaders.length);
     target.getRange(1, 1, 1, requiredHeaders.length).setValues([requiredHeaders]);
-    return;
+    return requiredHeaders.slice();
   }
 
   const width = Math.max(target.getLastColumn(), 1);
@@ -337,16 +377,17 @@ function ensureHeaders_(target, requiredHeaders) {
   if (!hasAnyHeader) {
     ensureColumnCapacity_(target, requiredHeaders.length);
     target.getRange(1, 1, 1, requiredHeaders.length).setValues([requiredHeaders]);
-    return;
+    return requiredHeaders.concat(Array(Math.max(0, width - requiredHeaders.length)).fill(""));
   }
 
   const missing = requiredHeaders.filter(function (header) {
     return existing.indexOf(header) < 0;
   });
-  if (!missing.length) return;
+  if (!missing.length) return existing;
 
   ensureColumnCapacity_(target, existing.length + missing.length);
   target.getRange(1, existing.length + 1, 1, missing.length).setValues([missing]);
+  return existing.concat(missing);
 }
 
 function ensureColumnCapacity_(target, requiredColumnCount) {
@@ -361,9 +402,7 @@ function transactionSheet_(ss) {
 }
 
 function headers_(target, fallbackHeaders) {
-  ensureHeaders_(target, fallbackHeaders);
-  const width = Math.max(target.getLastColumn(), fallbackHeaders.length);
-  return target.getRange(1, 1, 1, width).getDisplayValues()[0].map(clean_);
+  return ensureHeaders_(target, fallbackHeaders);
 }
 
 function readObjects_(target, fallbackHeaders) {

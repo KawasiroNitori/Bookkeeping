@@ -390,7 +390,7 @@
   function initializeSettlement(name) {
     const current = form[name];
     if (!current.settlementReady) {
-      Object.assign(current, { settlementReady: true, memberIds: name === "shared" ? state.members.map((member) => member.id) : [], amounts: {}, sharedAmount: "", payerId: "lab", toMemberId: "", mode: name === "transfer" ? "personal" : "allocation", settlementKind: { delivery: "labSettlement", transfer: "personalSettlement", shared: "groupSettlement" }[name] });
+      Object.assign(current, { settlementReady: true, notifyParticipants: name === "transfer" && state.mail.available, memberIds: name === "shared" ? state.members.map((member) => member.id) : [], amounts: {}, sharedAmount: "", payerId: "lab", toMemberId: "", mode: name === "transfer" ? "personal" : "allocation", settlementKind: { delivery: "labSettlement", transfer: "personalSettlement", shared: "groupSettlement" }[name] });
     }
     return current;
   }
@@ -799,37 +799,53 @@
     }
   }
 
+  async function verifyMailStatus(transactionId) {
+    const pendingText = "저장 요청 전송됨 · 메일 상태 확인 중";
+    try {
+      const result = await fetchJson(SCRIPT_URL + "?action=notificationStatus&transactionId=" + encodeURIComponent(transactionId));
+      if (state.pendingMailTxnId !== transactionId || state.saving || state.statusDetail !== pendingText) return;
+      const deliveries = (result.mail?.deliveries || []).filter((item) => item.transactionId === transactionId);
+      const confirmed = result.transactionId === transactionId ? deliveries.length > 0 : (result.transactions || []).some((txn) => txn.id === transactionId);
+      state.mail = result.mail || state.mail;
+      if (!confirmed) {
+        state.statusDetail = "저장 요청 전송됨 · 메일 상태 미확인";
+      } else {
+        const sent = deliveries.filter((item) => item.status === "sent").length;
+        const missing = deliveries.filter((item) => item.status === "unregistered").length;
+        const failed = deliveries.filter((item) => !["sent", "unregistered"].includes(item.status)).length;
+        state.status = "ok";
+        state.statusDetail = `거래 저장됨 · 메일 발송 ${sent}명${missing ? ` · 이메일 미등록 ${missing}명` : ""}${failed ? ` · 발송 미완료 ${failed}명` : ""}${!deliveries.length ? " · 메일 상태 미확인" : ""}`;
+        state.lastSynced = new Date();
+      }
+      render();
+    } catch {
+      if (state.pendingMailTxnId === transactionId && !state.saving && state.statusDetail === pendingText) {
+        state.statusDetail = "저장 요청 전송됨 · 메일 상태 미확인";
+        render();
+      }
+    }
+  }
+
   async function applyTargetedUpdate({ members, transactions, payload, afterSuccess }) {
     state.members = members;
     state.transactions = transactions;
+    state.pendingMailTxnId = "";
     state.saving = true;
     state.status = "saving";
     state.statusDetail = "저장 중";
     state.error = "";
     saveCache({ members, transactions, restaurants: state.restaurants, reviews: state.reviews });
     render();
-
+    let mailCheck = "";
     try {
       const result = await postLedgerMutation(payload);
       afterSuccess?.();
       state.status = result.verified ? "ok" : "sent";
       state.statusDetail = result.verified ? "구글 시트에 저장됨" : "저장 요청 전송됨";
       if (payload.notifyParticipants === true) {
-        try {
-          const remote = await fetchLedger();
-          const saved = remote.data.transactions.some((txn) => txn.id === payload.transaction.id);
-          if (!saved) throw new Error("Not confirmed");
-          state.mail = remote.data.mail;
-          const deliveries = (state.mail.deliveries || []).filter((item) => item.transactionId === payload.transaction.id);
-          const sent = deliveries.filter((item) => item.status === "sent").length;
-          const missing = deliveries.filter((item) => item.status === "unregistered").length;
-          const failed = deliveries.filter((item) => !["sent", "unregistered"].includes(item.status)).length;
-          state.status = "ok";
-          state.statusDetail = `거래 저장됨 · 메일 발송 ${sent}명${missing ? ` · 이메일 미등록 ${missing}명` : ""}${failed ? ` · 발송 미완료 ${failed}명` : ""}${!deliveries.length ? " · 메일 상태 미확인" : ""}`;
-        } catch {
-          state.status = "sent";
-          state.statusDetail = "저장 요청 전송됨 · 메일 상태 미확인";
-        }
+        mailCheck = payload.transaction.id;
+        state.pendingMailTxnId = mailCheck;
+        state.statusDetail = "저장 요청 전송됨 · 메일 상태 확인 중";
       }
       state.lastSynced = new Date();
       state.remoteLedgerMissing = false;
@@ -842,6 +858,7 @@
       state.saving = false;
       render();
     }
+    if (mailCheck) void verifyMailStatus(mailCheck);
   }
 
   async function applyRestaurantMutation(restaurants, reviews, payload, afterSuccess) {

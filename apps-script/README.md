@@ -24,6 +24,21 @@ mail settings must be enabled, and daily recipient limits must allow sending.
 The existing website continues to work before this backend is deployed; the
 notification checkbox remains disabled until the backend reports readiness.
 
+Mail v2 defaults notifications on for new personal settlements when available.
+The frontend checks delivery status in the background through the read-only
+`?action=notificationStatus&transactionId=...` endpoint; it also accepts the old
+full-ledger response until the backend is updated. Financial writes are never
+retried by this status check. Header reads and per-recipient log scans are reduced.
+
+Customize actual transaction emails using private script properties
+`LEDGER_MAIL_SUBJECT` and `LEDGER_MAIL_BODY_TEMPLATE`; defaults apply when unset.
+Supported placeholders: `{이름}`, `{거래날짜}`, `{내용}`, `{태그}`, `{잔액증감}`,
+`{거래ID}`, `{장부주소}`. A literal `\n` becomes a line break in the body.
+These template properties apply immediately after the v2 backend is deployed.
+To upgrade, replace Code.gs in the existing sender-owned project and edit its
+current versioned deployment to use a new version. Do not recreate the project
+or rerun the one-time test; existing recipient registrations and properties stay.
+
 Settlement UI v3 uses the existing mutation API; no new Apps Script deployment
 is required. Stored transaction types are `labSettlement`, `personalSettlement`,
 and `groupSettlement`. Their memo starts with `__ledger_settlement_v3__:` followed
