@@ -834,6 +834,10 @@ function typeLabel_(type) {
   const labels = {
     deposit: "입금",
     withdraw: "출금",
+    labSettlement: "랩비 카드 정산",
+    personalSettlement: "개인 간 정산",
+    groupSettlement: "전체 공동 지출",
+    // Preserve labels for historical records and old backups.
     transfer: "송금",
     shared: "공동지출",
     delivery: "배달정산",
