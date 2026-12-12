@@ -3,8 +3,11 @@
 This folder contains the web-app script that must be deployed with the
 Bookkeeping frontend.
 
-Optional email notifications require deploying the complete `Code.gs` as
-`ho1124@g.postech.edu` (execute as the deploying account). Set the private script
+Optional email notifications require a new standalone Apps Script project
+owned by `ho1124@g.postech.edu`, containing the complete `Code.gs` and deployed
+with Execute as: Me. The account needs editor access to the existing ledger.
+Leave the old bound script and deployment unchanged until the new endpoint is
+verified and connected to the website. Set the private script
 property `LEDGER_TEST_RECIPIENT_EMAIL` to the intended test recipient, run
 `setupLedgerMail` once to authorize/register the recipient, then optionally run
 `sendLedgerMailTest` once to send a real test message. These functions do not
@@ -35,10 +38,11 @@ envelope, preserving every amount, participant, date and member delta.
 
 Setup:
 
-1. Open the v2 ledger Google Sheet:
-   `https://docs.google.com/spreadsheets/d/1OIVAlCIiRUWUTLctATHCVEXXYcyMM7sHriQL8pCv3dg/edit`
-2. Go to Extensions > Apps Script.
-3. Replace the script with `apps-script/Code.gs`.
+1. Sign in to `ho1124@g.postech.edu` and create a standalone project at
+   `https://script.google.com/`.
+2. Verify editor access to the existing v2 ledger Google Sheet:
+   `https://docs.google.com/spreadsheets/d/1OIVAlCIiRUWUTLctATHCVEXXYcyMM7sHriQL8pCv3dg/edit`.
+3. Replace the new project's sample code with the complete `apps-script/Code.gs`.
 4. Deploy it as a web app.
 5. Use "Execute as: me" and allow access for anyone who has the web app URL.
 6. If the deployment URL changes, update `SCRIPT_URL` in `app.js`.
