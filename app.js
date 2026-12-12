@@ -1065,6 +1065,9 @@
             </div>
           </div>
         ` : ""}
+        <footer class="note">
+          <a href="https://docs.google.com/spreadsheets/d/1OIVAlCIiRUWUTLctATHCVEXXYcyMM7sHriQL8pCv3dg/edit" target="_blank" rel="noopener noreferrer">구글 시트 장부 열기</a>
+        </footer>
       </section>
     `;
   }
